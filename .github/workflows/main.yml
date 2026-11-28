@@ -6,11 +6,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     strategy:
       matrix:
-        base_image: ["ubuntu:noble", "debian:bookworm"]
+        base_image: ["ubuntu:26.04", "debian:13"]
 
     steps:
       - uses: actions/checkout@v2
