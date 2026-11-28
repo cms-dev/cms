@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# Supported combinations: ubuntu:noble, debian:bookworm.
-ARG BASE_IMAGE=ubuntu:noble
+# Supported combinations: ubuntu:26.04, debian:13.
+ARG BASE_IMAGE=ubuntu:26.04
 FROM ${BASE_IMAGE}
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
