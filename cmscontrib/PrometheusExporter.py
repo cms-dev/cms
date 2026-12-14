@@ -140,7 +140,7 @@ class PrometheusExporter(Service, Collector):
             .all()
         )
         for language, count in data:
-            metric.add_metric([language], count)
+            metric.add_metric([language or "none"], count)
         yield metric
 
     def _collect_workers(self):
