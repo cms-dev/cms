@@ -26,6 +26,7 @@
 
 """
 
+import json
 import logging
 from functools import wraps
 from urllib.parse import quote, urlencode, urlsplit
@@ -254,3 +255,9 @@ class CommonRequestHandler(RequestHandler):
     @property
     def service(self) -> "WebService":
         return self.application.service
+
+    def json(self, data, status_code=200):
+        """Write a JSON-serialized response with application/json Content-Type."""
+        self.set_header("Content-type", "application/json; charset=utf-8")
+        self.set_status(status_code)
+        self.write(json.dumps(data))

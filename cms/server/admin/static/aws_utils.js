@@ -305,7 +305,9 @@ CMS.AWSUtils.prototype.update_notifications = function() {
         "last_notification=" + this.last_notification,
         function(response, error) {
             if (error == null) {
-                response = JSON.parse(response);
+                if (typeof response === "string") {
+                    response = JSON.parse(response);
+                }
                 var msgs_public = 0;
                 var msgs_private = 0;
                 for (var i = 0; i < response.length; i++) {

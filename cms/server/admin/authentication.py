@@ -152,6 +152,7 @@ class AWSAuthMiddleware:
                 AWSAuthMiddleware.COOKIE,
                 cookie_signed,
                 httponly=True,
+                samesite="Strict",
                 max_age=config.admin_web_server.cookie_duration,
             )
             return start_response(
