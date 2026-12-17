@@ -31,6 +31,7 @@ import gevent.monkey
 gevent.monkey.patch_all()  # noqa
 
 import argparse
+import collections
 import json
 import logging
 import os
@@ -39,6 +40,7 @@ import tarfile
 import tempfile
 from datetime import date
 
+from sqlalchemy.orm import selectinload
 from sqlalchemy.types import (
     Boolean,
     Integer,
@@ -71,11 +73,12 @@ from cms.db import (
     Announcement,
     Participation,
     Base,
+    FSObject,
     enumerate_files,
 )
-from cms.db.filecacher import FileCacher
+from cms.db.fsobject import LargeObject
 from cmscommon.datetime import make_timestamp
-from cmscommon.digest import path_digest
+from cmscommon.digest import Digester
 
 
 logger = logging.getLogger(__name__)
@@ -203,7 +206,7 @@ class DumpExporter:
             logger.warning("export_target not given, using \"%s\"",
                            self.export_target)
 
-        self.file_cacher = FileCacher()
+        self._fso_meta: dict[str, tuple[int, str | None]] = {}
 
     def do_export(self):
         """Run the actual export code."""
@@ -238,6 +241,15 @@ class DumpExporter:
             # Export files.
             logger.info("Exporting files.")
             if self.dump_files:
+                self._fso_meta = {
+                    digest: (loid, desc)
+                    for digest, loid, desc in session.query(
+                        FSObject.digest,
+                        FSObject.loid,
+                        FSObject.description,
+                    ).all()
+                }
+                seen_files: set[str] = set()
                 for contest_id in self.contests_ids:
                     contest = Contest.get_from_id(contest_id, session)
                     files = enumerate_files(
@@ -247,6 +259,9 @@ class DumpExporter:
                         skip_users=self.skip_users,
                         skip_generated=self.skip_generated)
                     for file_ in files:
+                        if file_ in seen_files:
+                            continue
+                        seen_files.add(file_)
                         if not self.safe_get_file(file_,
                                                   os.path.join(files_dir,
                                                                file_),
@@ -258,10 +273,12 @@ class DumpExporter:
             if self.dump_model:
                 logger.info("Exporting data to a JSON file.")
 
+                preloaded = self._preload_model(session)
+
                 # We use strings because they'll be the keys of a JSON
                 # object
                 self.ids: dict[object, str] = {}
-                self.queue: list[Base] = []
+                self.queue: collections.deque[Base] = collections.deque()
 
                 data: dict[str, object] = dict()
 
@@ -277,9 +294,11 @@ class DumpExporter:
                 data["_objects"] = list(self.ids.values())
 
                 while len(self.queue) > 0:
-                    obj = self.queue.pop(0)
+                    obj = self.queue.popleft()
                     data[self.ids[obj.sa_identity_key]] = \
                         self.export_object(obj)
+
+                del preloaded
 
                 data["_version"] = model_version
 
@@ -297,6 +316,50 @@ class DumpExporter:
         logger.info("Export finished.")
 
         return True
+
+    def _preload_model(self, session) -> list:
+        """Eager-load non-skipped ORM classes and their relationships to avoid
+        per-object lazy-load queries during graph traversal.
+
+        Returns the loaded object lists so SQLAlchemy's weak-value identity map
+        retains all instances and eager-loaded relationships during export.
+        """
+        skipped_names = {"FSObject"}
+        if self.skip_submissions or self.skip_users:
+            skipped_names.update({
+                "Submission", "File", "Token",
+                "SubmissionResult", "Executable", "Evaluation",
+            })
+        if self.skip_user_tests or self.skip_users:
+            skipped_names.update({
+                "UserTest", "UserTestFile", "UserTestManager",
+                "UserTestResult", "UserTestExecutable",
+            })
+        if self.skip_generated:
+            skipped_names.update({
+                "SubmissionResult", "Executable", "Evaluation",
+                "UserTestResult", "UserTestExecutable",
+            })
+        if self.skip_users:
+            skipped_names.update({
+                "User", "Team", "Participation",
+                "Announcement", "Question", "Message",
+            })
+
+        classes = [
+            cls for cls in Base._decl_class_registry.values()
+            if hasattr(cls, "__tablename__")
+            and cls.__name__ not in skipped_names
+        ]
+        preloaded = []
+        for cls in classes:
+            opts = [
+                selectinload(getattr(cls, prp.key))
+                for prp in cls._rel_props
+                if prp.mapper.class_.__name__ not in skipped_names
+            ]
+            preloaded.append(session.query(cls).options(*opts).all())
+        return preloaded
 
     def get_id(self, obj: Base) -> str:
         obj_key = obj.sa_identity_key
@@ -402,16 +465,32 @@ class DumpExporter:
 
         # TODO - Probably this method could be merged in FileCacher
 
-        # First get the file
+        # First get the file by streaming directly from LargeObject
+        meta = self._fso_meta.get(digest)
+        if meta is None:
+            logger.error("File %s could not be retrieved from database.",
+                         digest)
+            return False
+
+        loid, desc = meta
+        digester = Digester()
+        chunk_size = 1024 * 1024
         try:
-            self.file_cacher.get_file_to_path(digest, path)
+            with LargeObject(loid, mode="rb") as src, \
+                    open(path, "wb") as dst:
+                while True:
+                    buf = src.read(chunk_size)
+                    if not buf:
+                        break
+                    digester.update(buf)
+                    dst.write(buf)
         except Exception:
             logger.error("File %s could not retrieved from file server.",
                          digest, exc_info=True)
             return False
 
         # Then check the digest
-        calc_digest = path_digest(path)
+        calc_digest = digester.digest()
         if digest != calc_digest:
             logger.critical("File %s has wrong hash %s.",
                             digest, calc_digest)
@@ -420,7 +499,7 @@ class DumpExporter:
         # If applicable, retrieve also the description
         if descr_path is not None:
             with open(descr_path, 'wt', encoding='utf-8') as fout:
-                fout.write(self.file_cacher.describe(digest))
+                fout.write(desc)
 
         return True
 
