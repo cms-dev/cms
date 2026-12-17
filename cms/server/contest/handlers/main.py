@@ -29,7 +29,6 @@
 """
 
 import ipaddress
-import json
 import logging
 import os.path
 import re
@@ -314,7 +313,7 @@ class NotificationsHandler(ContestHandler):
                             "level": notification[3]})
             del notifications[username]
 
-        self.write(json.dumps(res))
+        self.json(res)
 
 
 class DocumentationHandler(ContestHandler):

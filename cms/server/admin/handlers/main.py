@@ -25,7 +25,6 @@
 
 """
 
-import json
 import logging
 
 from cms import ServiceCoord, get_service_shards, get_service_address
@@ -163,7 +162,7 @@ class NotificationsHandler(BaseHandler):
                         "text": notification[2]})
         self.service.notifications = []
 
-        self.write(json.dumps(res))
+        self.json(res)
 
 class MarkdownRenderHandler(BaseHandler):
     """Renders Markdown for AWS message previews."""
