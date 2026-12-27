@@ -18,13 +18,22 @@
 
 """Tests for the ImportContest script"""
 
+import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+import yaml
 
 from cmstestsuite.unit_tests.databasemixin import DatabaseMixin
 
 from cms.db import Contest, SessionGen, Submission, User
 from cmscontrib.ImportContest import ContestImporter
+from cmscontrib.ImportTeam import TeamImporter
+from cmscontrib.ImportUser import UserImporter
 from cmscontrib.loaders.base_loader import ContestLoader, TaskLoader
+from cmscontrib.loaders.italy_yaml import YamlLoader
 
 
 def fake_loader_factory(
@@ -226,6 +235,39 @@ class TestImportContest(DatabaseMixin, unittest.TestCase):
         self.assertContestInDb(self.name, self.description,
                                [(self.task_name, self.task_title)],
                                [(self.username, self.last_name)])
+
+    @patch.dict("cmscontrib.loaders.italy_yaml.yaml_cache")
+    def test_update_contest_after_bulk_imports(self):
+        with TemporaryDirectory() as path:
+            config = Path(path, "contest.yaml")
+            config.write_text(yaml.safe_dump({
+                "name": self.name,
+                "description": "Updated contest",
+                "token_mode": "disabled",
+                "teams": [{"code": "red", "name": "Red"}],
+                "users": [{"username": "alice", "team": "red",
+                           "password": "example"}],
+            }), encoding="utf-8")
+            marker = Path(path, ".itime_contest")
+            marker.touch()
+
+            for importer in (UserImporter(path, self.contest_id, YamlLoader),
+                             TeamImporter(path, YamlLoader)):
+                with self.subTest(importer=type(importer).__name__):
+                    # Simulate a contest import older than contest.yaml.
+                    os.utime(marker, (1, 1))
+                    importer.do_import_all(path, lambda _: YamlLoader)
+                    self.assertTrue(importer.loader.contest_has_changed())
+
+            contest = ContestImporter(
+                path, yes=True, zero_time=False, import_tasks=False,
+                update_contest=True, update_tasks=False, no_statements=False,
+                delete_stale_participations=False, loader_class=YamlLoader)
+            self.assertTrue(contest.do_import())
+            self.assertFalse(contest.loader.contest_has_changed())
+            self.assertContestInDb(self.name, "Updated contest", [],
+                                   [(self.username, self.last_name),
+                                    ("alice", "alice")])
 
     def test_update_contest(self):
         # Update the existing contest, task not updated, participations should
