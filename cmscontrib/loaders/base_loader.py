@@ -305,6 +305,15 @@ class ContestLoader(BaseLoader):
         """
         pass
 
+    def get_participations(self) -> list[dict]:
+        """List participations for bulk user and team imports.
+
+        Override this if get_contest() records the contest import time.
+
+        """
+        _, _, participations = self.get_contest()
+        return [] if participations is None else participations
+
     @abstractmethod
     def contest_has_changed(self) -> bool:
         """Detect if the contest has been changed since its last import.

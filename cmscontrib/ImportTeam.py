@@ -92,8 +92,7 @@ class TeamImporter:
         """
         added = set()
 
-        _, _, participations = self.loader.get_contest()
-        for p in participations:
+        for p in self.loader.get_participations():
             if "team" in p:
                 team_path = os.path.join(base_path, p["team"])
 

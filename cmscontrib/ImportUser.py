@@ -107,8 +107,7 @@ class UserImporter:
         try to import the corresponding users.
 
         """
-        _, _, participations = self.loader.get_contest()
-        for p in participations:
+        for p in self.loader.get_participations():
             user_path = os.path.join(base_path, p["username"])
             importer = UserImporter(
                 path=user_path,

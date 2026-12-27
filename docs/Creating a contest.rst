@@ -24,6 +24,8 @@ Out of the box, CMS offers loaders for two formats:
 
 - The Italian filesystem format supports all the features of CMS. No compatibility in time is guaranteed with this format. If you want to use it, an example of a contest written in this format is in `this GitHub repository <https://github.com/cms-dev/con_test>`_, while its explanation is :doc:`here <External contest formats>`.
 
+  With the Italian format, ``cmsImportUser --all`` and ``cmsImportTeam --all`` leave the contest import time unchanged. A subsequent ``cmsImportContest --update-contest`` still detects changes to ``contest.yaml``.
+
 - The `Polygon format <https://polygon.codeforces.com/>`_, which is the format used in several contests and by Codeforces. Polygon does not support all of CMS features, but having this importer is especially useful if you have a big repository of tasks in this format.
 
 CMS also has several convenience scripts to add data to the database specifying it on the command line, or to remove data from the database. Look in :file:`cmscontrib` or at commands starting with ``cmsAdd`` or ``cmsRemove``.

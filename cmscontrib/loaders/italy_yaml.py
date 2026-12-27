@@ -116,6 +116,12 @@ def load(src, dst, src_name, dst_name=None, conv=lambda i: i):
         return conv(res)
 
 
+def load_participations(conf: dict) -> list[dict]:
+    """Read the participation list using either YAML spelling."""
+    participations = load(conf, None, ["users", "utenti"])
+    return [] if participations is None else participations
+
+
 def parse_datetime(val):
     if isinstance(val, datetime):
         return val.astimezone(timezone.utc)
@@ -151,6 +157,11 @@ class YamlLoader(ContestLoader, TaskLoader, UserLoader, TeamLoader):
 
     def get_task_loader(self, taskname):
         return YamlLoader(os.path.join(self.path, taskname), self.file_cacher)
+
+    def get_participations(self) -> list[dict]:
+        """List participants without updating the contest import markers."""
+        conf = load_yaml_from_path(os.path.join(self.path, "contest.yaml"))
+        return load_participations(conf)
 
     def get_contest(self):
         """See docstring in class ContestLoader."""
@@ -272,8 +283,7 @@ class YamlLoader(ContestLoader, TaskLoader, UserLoader, TeamLoader):
                                     if g.name == main_group_name][0]
 
         tasks: list[str] | None = load(conf, None, ["tasks", "problemi"])
-        participations: list[dict] | None = load(conf, None, ["users", "utenti"])
-        participations = [] if participations is None else participations
+        participations = load_participations(conf)
         for p in participations:
             p["password"] = build_password(p["password"])
 
