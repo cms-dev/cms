@@ -288,7 +288,7 @@ class YamlLoader(ContestLoader, TaskLoader, UserLoader, TeamLoader):
     def make_group(g_dict: dict) -> Group | None:
         """Build a Group object from a dict"""
         args = {}
-        for key in ["start", "stop", "analysis_stop", "analysis_end"]:
+        for key in ["start", "stop", "analysis_start", "analysis_stop"]:
             if key in g_dict:
                 args[key] = parse_datetime(g_dict[key])
         for key in ["name", "analysis_enabled"]:
