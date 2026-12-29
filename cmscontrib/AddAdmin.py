@@ -41,7 +41,8 @@ logger = logging.getLogger(__name__)
 
 def add_admin(username: str, password: str | None = None) -> bool:
     logger.info("Creating the admin on the database.")
-    if password is None:
+    generated = password is None
+    if generated:
         password = generate_random_password()
     admin = Admin(username=username,
                   authentication=hash_password(password),
@@ -55,9 +56,14 @@ def add_admin(username: str, password: str | None = None) -> bool:
         logger.error("An admin with the given username already exists.")
         return False
 
-    logger.info("Admin with complete access added. "
-                "Login with username %s and password %s",
-                username, password)
+    if generated:
+        logger.info("Admin with complete access added. "
+                    "Login with username %s and password %s",
+                    username, password)
+    else:
+        logger.info("Admin with complete access added. "
+                    "Login with username %s and the given password",
+                    username)
     return True
 
 

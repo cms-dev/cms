@@ -19,6 +19,7 @@
 """Tests for the AddAdmin script"""
 
 import unittest
+from unittest.mock import patch
 
 from cmstestsuite.unit_tests.databasemixin import DatabaseMixin
 
@@ -52,6 +53,19 @@ class TestAddAdmin(DatabaseMixin, unittest.TestCase):
         self.assertTrue(add_admin("name", "pwd"))
         self.assertFalse(add_admin("name", "other"))
         self.assertAdminInDb("name", "pwd", "name", True, True)
+
+    def test_given_password_not_logged(self):
+        with self.assertLogs("cmscontrib.AddAdmin", "INFO") as logs:
+            self.assertTrue(add_admin("name", "given_secret"))
+        self.assertNotIn("given_secret", "\n".join(logs.output))
+
+    @patch("cmscontrib.AddAdmin.generate_random_password",
+           return_value="random_secret")
+    def test_random_password_logged(self, _):
+        with self.assertLogs("cmscontrib.AddAdmin", "INFO") as logs:
+            self.assertTrue(add_admin("name"))
+        self.assertIn("random_secret", "\n".join(logs.output))
+        self.assertAdminInDb("name", "random_secret", "name", True, True)
 
 
 if __name__ == "__main__":
