@@ -111,6 +111,9 @@ class FakeSandbox(Sandbox):
             return StringIO(self._fake_files[path].decode("utf-8"))
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
 
+    def _open_meta_file(self, info_file):
+        return self.get_file_text(info_file)
+
     def get_file_to_string(self, path, maxlen=1024):
         if path in self._fake_files:
             return self._fake_files[path]

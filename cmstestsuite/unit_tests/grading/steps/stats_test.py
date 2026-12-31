@@ -18,7 +18,9 @@
 
 """Tests for stats.py."""
 
+import errno
 import unittest
+from unittest.mock import patch
 
 from cms.grading.Sandbox import Sandbox
 from cms.grading.steps import execution_stats, merge_execution_stats
@@ -98,6 +100,24 @@ class TestExecutionStats(unittest.TestCase):
         # UTF-8 invalid parts are replaced with funny question marks (\uFFFD).
         self.assertRegex(stats["stdout"], "^o.*1$")
         self.assertRegex(stats["stderr"], "^e.*2$")
+
+    def test_unreadable_or_symlink_output_returns_empty_string(self):
+        self.sandbox.fake_execute_data(
+            True, b"o", b"e", 0.1, 0.5, 1000, "OK")
+        self.sandbox.execute_without_std(["command"], wait=True)
+
+        def fail_on_stdout(path, maxlen=1024):
+            if path == self.sandbox.stdout_file:
+                raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+            return b"e"
+
+        with patch.object(self.sandbox, "get_file_to_string", side_effect=fail_on_stdout):
+            stats = execution_stats(self.sandbox, collect_output=True)
+
+        self.assertEqual(
+            stats,
+            get_stats(0.1, 0.5, 1000 * 1024, Sandbox.EXIT_OK, stdout="", stderr="e"),
+        )
 
 
 class TestMergeExecutionStats(unittest.TestCase):
