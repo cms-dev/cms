@@ -80,14 +80,83 @@ class PolygonTaskLoader(TaskLoader):
         """
         return True
 
+    def _resolve_testset_dir(self, testset_name: str) -> str:
+        """Validate a Polygon testset name and resolve its directory inside
+        `self.path`.
+
+        testset_name: testset name from `problem.xml`.
+
+        return: validated path to the testset directory inside `self.path`.
+
+        raise (ValueError): if `testset_name` is invalid or escapes `self.path`.
+
+        """
+        if (
+            not testset_name
+            or testset_name in (".", "..")
+            or "/" in testset_name
+            or "\\" in testset_name
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in testset_name)
+        ):
+            raise ValueError(
+                "Invalid Polygon testset name: %r" % (testset_name,)
+            )
+
+        base_real = os.path.realpath(self.path)
+        candidate = os.path.join(self.path, testset_name)
+        candidate_real = os.path.realpath(candidate)
+        if (
+            os.path.commonpath([base_real, candidate_real]) != base_real
+            or candidate_real == base_real
+        ):
+            raise ValueError(
+                "Polygon testset path escapes task directory: %r"
+                % (testset_name,)
+            )
+        return candidate
+
+    def _ensure_within_package(self, path: str) -> None:
+        """Ensure that `path` resolves inside `self.path`."""
+        base_real = os.path.realpath(self.path)
+        target_real = os.path.realpath(path)
+        if os.path.commonpath([base_real, target_real]) != base_real:
+            raise ValueError(
+                "Polygon file path escapes task directory: %r" % (path,)
+            )
+
+    @staticmethod
+    def _run_dos2unix(path: str) -> None:
+        """Run dos2unix on a single file without invoking a shell."""
+        res = subprocess.run(
+            ["dos2unix", "-q", "--", path],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        if res.returncode != 0:
+            logger.warning(
+                "dos2unix failed on %s (exit code %d): %s",
+                path,
+                res.returncode,
+                res.stderr.decode("utf-8", errors="replace").strip(),
+            )
+
     def get_task(self, get_statement=True):
         """See docstring in class Loader.
 
         """
 
         logger.info("Checking dos2unix presence")
-        i = os.system('dos2unix -V 2>/dev/null')
-        self.dos2unix_found = (i == 0)
+        try:
+            res = subprocess.run(
+                ["dos2unix", "-V"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            self.dos2unix_found = (res.returncode == 0)
+        except OSError:
+            self.dos2unix_found = False
         if not self.dos2unix_found:
             logger.error("dos2unix not found - tests will not be converted!")
 
@@ -225,16 +294,17 @@ class PolygonTaskLoader(TaskLoader):
                 input_value = total_value / n_input
             args["score_type_parameters"] = input_value
 
+            testset_dir = self._resolve_testset_dir(testset_name)
             args["testcases"] = {}
 
             for i in range(testcases):
-                infile = os.path.join(self.path, testset_name,
-                                      "%02d" % (i + 1))
-                outfile = os.path.join(self.path, testset_name,
-                                       "%02d.a" % (i + 1))
+                infile = os.path.join(testset_dir, "%02d" % (i + 1))
+                outfile = os.path.join(testset_dir, "%02d.a" % (i + 1))
+                self._ensure_within_package(infile)
+                self._ensure_within_package(outfile)
                 if self.dos2unix_found:
-                    os.system('dos2unix -q %s' % (infile, ))
-                    os.system('dos2unix -q %s' % (outfile, ))
+                    self._run_dos2unix(infile)
+                    self._run_dos2unix(outfile)
                 input_digest = self.file_cacher.put_file_from_path(
                     infile,
                     "Input %d for task %s" % (i, name))
