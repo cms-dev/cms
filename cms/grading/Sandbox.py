@@ -20,6 +20,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+import errno
 import functools
 import logging
 import io
@@ -473,6 +474,126 @@ class Sandbox:
         """
         return os.path.join(self._home, path)
 
+    def _split_relative_path(self, path: str) -> list[str]:
+        """Validate and split a path relative to the sandbox home directory.
+
+        Rejects empty paths, absolute paths, NUL bytes, and parent directory
+        traversal components.
+
+        path: relative path of the file inside the sandbox.
+
+        return: list of safe non-empty path components.
+
+        raise (PermissionError): if the path is invalid or attempts to escape
+            the sandbox home directory.
+
+        """
+        if not path or "\0" in path or os.path.isabs(path):
+            raise PermissionError(
+                errno.EACCES, "Invalid sandbox relative path", path
+            )
+        separators = {os.sep}
+        if os.altsep:
+            separators.add(os.altsep)
+        normalized = path
+        for sep in separators:
+            if sep != "/":
+                normalized = normalized.replace(sep, "/")
+        parts = [p for p in normalized.split("/") if p not in ("", ".")]
+        if not parts or any(p == ".." for p in parts):
+            raise PermissionError(
+                errno.EACCES, "Sandbox path escapes home directory", path
+            )
+        return parts
+
+    def _open_parent_dir(self, path: str) -> tuple[int, str]:
+        """Open the parent directory of a sandbox-relative path safely.
+
+        Traverses each directory component starting from `self._home` with
+        `O_DIRECTORY | O_NOFOLLOW` so symlinks in intermediate directories
+        cannot redirect access outside the sandbox home directory.
+
+        path: relative path of the file inside the sandbox.
+
+        return: a tuple `(dir_fd, leaf_name)` where the caller owns `dir_fd`
+            and must close it.
+
+        """
+        parts = self._split_relative_path(path)
+        dir_fd = os.open(
+            self._home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
+        try:
+            for comp in parts[:-1]:
+                next_fd = os.open(
+                    comp,
+                    os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                    dir_fd=dir_fd,
+                )
+                os.close(dir_fd)
+                dir_fd = next_fd
+            return dir_fd, parts[-1]
+        except BaseException:
+            os.close(dir_fd)
+            raise
+
+    def _open_in_home(
+        self,
+        path: str,
+        flags: int,
+        mode: int = 0o777,
+        require_regular: bool = True,
+    ) -> int:
+        """Open a file strictly inside `self._home` without following symlinks.
+
+        path: relative path of the file inside the sandbox.
+        flags: `os.open` flags (`O_NOFOLLOW` is always enforced).
+        mode: file creation mode if `O_CREAT` is set.
+        require_regular: if True, verify with `fstat` that the opened file
+            descriptor refers to a regular file.
+
+        return: an open file descriptor.
+
+        """
+        dir_fd, leaf = self._open_parent_dir(path)
+        try:
+            fd = os.open(leaf, flags | os.O_NOFOLLOW, mode, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
+        if require_regular:
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode):
+                    raise OSError(
+                        errno.EINVAL,
+                        "Sandbox path is not a regular file",
+                        path,
+                    )
+            except BaseException:
+                os.close(fd)
+                raise
+        return fd
+
+    def _open_meta_file(self, info_file: str) -> typing.TextIO:
+        """Open an execution meta file inside the sandbox outer directory.
+
+        info_file: absolute path to the meta file in `self._outer_dir`.
+
+        return: the meta file opened in read text mode.
+
+        """
+        fd = os.open(info_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(
+                    errno.EINVAL, "Meta file is not a regular file", info_file
+                )
+            return open(fd, "rt", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+
     def create_file(self, path: str, executable: bool = False) -> typing.BinaryIO:
         """Create an empty file in the sandbox and open it in write
         binary mode.
@@ -488,9 +609,22 @@ class Sandbox:
         else:
             logger.debug("Creating plain file %s in sandbox.", path)
         real_path = self.relative_path(path)
+        mod = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH | stat.S_IWUSR
+        if executable:
+            mod |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         try:
-            file_fd = os.open(real_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            file_ = open(file_fd, "wb")
+            file_fd = self._open_in_home(
+                path,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                mode=mod,
+                require_regular=False,
+            )
+            try:
+                os.fchmod(file_fd, mod)
+                file_ = open(file_fd, "wb")
+            except BaseException:
+                os.close(file_fd)
+                raise
         except OSError as e:
             logger.error(
                 "Failed create file %s in sandbox. Unable to "
@@ -501,10 +635,6 @@ class Sandbox:
                 exc_info=True,
             )
             raise
-        mod = stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH | stat.S_IWUSR
-        if executable:
-            mod |= stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
-        os.chmod(real_path, mod)
         return file_
 
     def create_file_from_storage(
@@ -537,6 +667,9 @@ class Sandbox:
     def get_file(self, path: str, trunc_len: int | None = None) -> typing.BinaryIO:
         """Open a file in the sandbox given its relative path.
 
+        Refuses to follow symlinks, escape `self._home`, or open non-regular
+        files.
+
         path: relative path of the file inside the sandbox.
         trunc_len: if None, does nothing; otherwise, before
             returning truncate it at the specified length.
@@ -545,8 +678,14 @@ class Sandbox:
 
         """
         logger.debug("Retrieving file %s from sandbox.", path)
-        real_path = self.relative_path(path)
-        file_ = open(real_path, "rb")
+        fd = self._open_in_home(
+            path, os.O_RDONLY | os.O_NONBLOCK, require_regular=True
+        )
+        try:
+            file_ = open(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
         if trunc_len is not None:
             file_ = Truncator(file_, trunc_len)
         return file_
@@ -555,6 +694,8 @@ class Sandbox:
         """Open a file in the sandbox given its relative path, in text mode.
 
         Assumes encoding is UTF-8. The caller must handle decoding errors.
+        Refuses to follow symlinks, escape `self._home`, or open non-regular
+        files.
 
         path: relative path of the file inside the sandbox.
         trunc_len: if None, does nothing; otherwise, before
@@ -564,8 +705,14 @@ class Sandbox:
 
         """
         logger.debug("Retrieving text file %s from sandbox.", path)
-        real_path = self.relative_path(path)
-        file_ = open(real_path, "rt", encoding="utf-8")
+        fd = self._open_in_home(
+            path, os.O_RDONLY | os.O_NONBLOCK, require_regular=True
+        )
+        try:
+            file_ = open(fd, "rt", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
         if trunc_len is not None:
             # FIXME Truncator is always binary, no? text-mode streams don't
             # even have the readinto method that Truncator uses...
@@ -611,24 +758,40 @@ class Sandbox:
             return file_cacher.put_file_from_fobj(file_, description)
 
     def stat_file(self, path: str) -> os.stat_result:
-        """Return the stats of a file in the sandbox.
+        """Return the stats of a file in the sandbox without following symlinks.
 
         path: relative path of the file inside the sandbox.
 
         return: the stat results.
 
         """
-        return os.stat(self.relative_path(path))
+        dir_fd, leaf = self._open_parent_dir(path)
+        try:
+            st = os.stat(leaf, dir_fd=dir_fd, follow_symlinks=False)
+        finally:
+            os.close(dir_fd)
+        if stat.S_ISLNK(st.st_mode):
+            raise OSError(
+                errno.ELOOP, "Refusing to follow symlink in sandbox", path
+            )
+        return st
 
     def file_exists(self, path: str) -> bool:
-        """Return if a file exists in the sandbox.
+        """Return if a regular file exists in the sandbox.
+
+        Symlinks, non-regular files, and paths escaping the sandbox home
+        directory are treated as non-existent.
 
         path: relative path of the file inside the sandbox.
 
-        return: if the file exists.
+        return: if the regular file exists.
 
         """
-        return os.path.exists(self.relative_path(path))
+        try:
+            st = self.stat_file(path)
+        except OSError:
+            return False
+        return stat.S_ISREG(st.st_mode)
 
     def remove_file(self, path: str):
         """Delete a file in the sandbox.
@@ -636,7 +799,11 @@ class Sandbox:
         path: relative path of the file inside the sandbox.
 
         """
-        os.remove(self.relative_path(path))
+        dir_fd, leaf = self._open_parent_dir(path)
+        try:
+            os.unlink(leaf, dir_fd=dir_fd)
+        finally:
+            os.close(dir_fd)
 
     def execute_without_std(
         self, command: list[str], wait: bool = False
@@ -804,17 +971,49 @@ class Sandbox:
             src, dest, options, ignore_if_not_existing=True
         )
 
+    def _chmod_home_entries(self, mode: int):
+        """Set permissions on `self._home` and its non-symlink entries."""
+        home_fd = os.open(
+            self._home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
+        try:
+            os.fchmod(home_fd, mode)
+            for filename in os.listdir(home_fd):
+                try:
+                    st = os.stat(filename, dir_fd=home_fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode) or not (
+                    stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)
+                ):
+                    logger.warning(
+                        "Skipping chmod on non-regular entry %s inside sandbox %s.",
+                        filename,
+                        self._home,
+                    )
+                    continue
+                try:
+                    entry_fd = os.open(
+                        filename,
+                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                        dir_fd=home_fd,
+                    )
+                except OSError:
+                    continue
+                try:
+                    os.fchmod(entry_fd, mode)
+                finally:
+                    os.close(entry_fd)
+        finally:
+            os.close(home_fd)
+
     def allow_writing_all(self):
         """Set permissions in such a way that any operation is allowed."""
-        os.chmod(self._home, 0o777)
-        for filename in os.listdir(self._home):
-            os.chmod(os.path.join(self._home, filename), 0o777)
+        self._chmod_home_entries(0o777)
 
     def allow_writing_none(self):
         """Set permissions in such a way that the user cannot write anything."""
-        os.chmod(self._home, 0o755)
-        for filename in os.listdir(self._home):
-            os.chmod(os.path.join(self._home, filename), 0o755)
+        self._chmod_home_entries(0o755)
 
     def allow_writing_only(self, inner_paths: list[str]):
         """Set permissions in so that the user can write only some paths.
@@ -831,27 +1030,46 @@ class Sandbox:
             outside the home directory are ignored.
 
         """
-        outer_paths = []
+        rel_paths: list[str] = []
+        home_dest_norm = os.path.normpath(self._home_dest)
         for inner_path in inner_paths:
-            abs_inner_path = os.path.realpath(os.path.join(self._home_dest, inner_path))
+            abs_inner_path = os.path.normpath(
+                os.path.join(home_dest_norm, inner_path)
+            )
             # If an inner path is absolute (e.g., /fifo0/u0_to_m) then
             # it may be outside home and we should ignore it.
-            if os.path.commonpath([abs_inner_path, self._home_dest]) != self._home_dest:
+            if os.path.commonpath([abs_inner_path, home_dest_norm]) != home_dest_norm:
                 continue
-            rel_inner_path = os.path.relpath(abs_inner_path, self._home_dest)
-            outer_path = os.path.join(self._home, rel_inner_path)
-            outer_paths.append(outer_path)
+            rel_inner_path = os.path.relpath(abs_inner_path, home_dest_norm)
+            if rel_inner_path == ".":
+                continue
+            rel_paths.append(rel_inner_path)
 
-        # If one of the specified file do not exists, we touch it to
-        # assign the correct permissions.
-        for path in outer_paths:
-            if not os.path.exists(path):
-                open(path, "wb").close()
+        # If one of the specified files does not exist, create it safely
+        # without following symlinks so we can assign the correct permissions.
+        for rel_path in rel_paths:
+            try:
+                fd = self._open_in_home(
+                    rel_path,
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                    mode=0o644,
+                    require_regular=False,
+                )
+            except FileExistsError:
+                pass
+            else:
+                os.close(fd)
 
-        # Close everything, then open only the specified.
+        # Close everything, then open only the specified regular files.
         self.allow_writing_none()
-        for path in outer_paths:
-            os.chmod(path, 0o722)
+        for rel_path in rel_paths:
+            fd = self._open_in_home(
+                rel_path, os.O_RDONLY | os.O_NONBLOCK, require_regular=True
+            )
+            try:
+                os.fchmod(fd, 0o722)
+            finally:
+                os.close(fd)
 
     def build_box_options(self) -> list[str]:
         """Translate the options defined in the instance to a string
@@ -922,7 +1140,7 @@ class Sandbox:
         self.meta = {}
         info_file = "%s.%d" % (self.info_basename, self.exec_num)
         try:
-            with self.get_file_text(info_file) as meta_file:
+            with self._open_meta_file(info_file) as meta_file:
                 for line in meta_file:
                     key, value = line.strip().split(":", 1)
                     if key in self.meta:

@@ -25,9 +25,12 @@
 
 """Computing and merging statistics about command executions in the sandbox."""
 
+import logging
 import re
 from cms.grading.Sandbox import Sandbox
 import typing
+
+logger = logging.getLogger(__name__)
 
 
 # TODO: stats grew enough to justify having a proper object representing them.
@@ -65,7 +68,15 @@ def execution_stats(sandbox: Sandbox, collect_output: bool = False) -> StatsDict
 
     if collect_output:
         def safe_get_str(filename: str) -> str:
-            s = sandbox.get_file_to_string(filename)
+            try:
+                s = sandbox.get_file_to_string(filename)
+            except OSError as error:
+                logger.warning(
+                    "Could not safely read sandbox output file %s: %s",
+                    filename,
+                    error,
+                )
+                return ""
             s = s.decode("utf-8", errors="replace")
             s = re.sub('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\xbf]', '\ufffd', s)
             s = s.strip()
